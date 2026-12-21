@@ -7,6 +7,7 @@ The AWS Bedrock connector provides model, embedding and knowledge base providers
 ### Key Features
 
 - Chat completion and structured output (`generate()`) with Anthropic Claude, OpenAI, Amazon Nova, Mistral, Qwen, Google Gemma and DeepSeek models
+- Streaming with `chatAsStream()` and `generateAsStream()` on every model and API
 - `ConverseModelProvider` for any other model Bedrock serves through the Converse API
 - A choice of API per model: Converse (default), InvokeModel, Anthropic Messages, Chat Completions and Responses
 - Text embeddings with Amazon Titan and Cohere models
@@ -87,6 +88,36 @@ Review review = check claude->generate(`Rate this review: ${text}`);
 ```bash
 bal run
 ```
+
+## Streaming
+
+`chatAsStream()` returns the answer as it is generated, as a stream of `ai:ChatMessageChunk` values carrying text, reasoning and tool-call fragments. The last chunk carries the finish reason. The examples below also use `import ballerina/io;`.
+
+```ballerina
+stream<ai:ChatMessageChunk, ai:Error?> chunks = check claude->chatAsStream({role: ai:USER, content: "Why is the sky blue?"});
+check from ai:ChatMessageChunk chunk in chunks
+    do {
+        io:print(chunk?.content ?: "");
+    };
+```
+
+`generateAsStream()` streams the text of a prompt:
+
+```ballerina
+stream<string, ai:Error?> text = check claude->generateAsStream(`Write a haiku about rivers.`);
+check from string fragment in text
+    do {
+        io:print(fragment);
+    };
+```
+
+A stream can end with an error after some content has arrived:
+
+- `ai:LlmConnectionError`: the connection ended before the model finished its answer.
+- `ai:LlmInvalidResponseError`: the model reported an error mid-stream, or sent an event that could not be read.
+- `ai:LlmInvalidGenerationError` (`generateAsStream()` only): the model stopped at its token limit or was stopped by a content filter.
+
+Converse and InvokeModel stream through `ConverseStream` and `InvokeModelWithResponseStream`, which need the `bedrock:InvokeModelWithResponseStream` IAM permission. The Messages, Chat Completions and Responses APIs stream server-sent events from the same endpoint.
 
 ## Authentication
 

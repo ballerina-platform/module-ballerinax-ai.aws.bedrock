@@ -14,7 +14,7 @@ The model providers call the `bedrock-runtime` endpoint, which AWS recommends fo
 
 | Endpoint | Inference APIs | Signing scope | IAM |
 | --- | --- | --- | --- |
-| `bedrock-runtime.{region}.amazonaws.com` | Converse, InvokeModel, Chat Completions, Responses, Messages | `bedrock` | `bedrock:InvokeModel` |
+| `bedrock-runtime.{region}.amazonaws.com` | Converse, InvokeModel, Chat Completions, Responses, Messages | `bedrock` | `bedrock:InvokeModel`, and `bedrock:InvokeModelWithResponseStream` to stream |
 
 For usage details, see the
 [module documentation](ballerina/README.md).
