@@ -309,8 +309,8 @@ type ModelConverter record {|
     # How structured generation forces the single result tool on this dialect.
     # Lives on the converter because tool-choice tracks the wire shape, not the route family.
     ToolChoiceStyle toolChoice;
-    # Populated, unused today — streaming is out of scope.
-    boolean supportsStreaming;
+    # The event model of this dialect's stream.
+    StreamDialect streamDialect;
     # Wire-dialect name, as it appears in "not supported on this route" messages.
     string dialect;
     # What this dialect can carry.

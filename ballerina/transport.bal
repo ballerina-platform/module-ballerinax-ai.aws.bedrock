@@ -84,6 +84,58 @@ isolated client class BedrockTransport {
     isolated function execute(json body, map<string> extraHeaders = {}) returns TransportResponse|ai:Error
         => self.executeRequest("POST", self.wirePath, body, extraHeaders);
 
+    // Opens a streamed response: posts to the streaming path and returns the response with
+    // its body unread, and its request id. The status is checked here, so a failure before
+    // the stream opens is an error, not a stream. Retried like `execute`.
+    isolated function openStream(json body, map<string> extraHeaders, boolean sse)
+            returns [http:Response, string?]|ai:Error {
+        string path = streamingPath(self.wirePath);
+        map<string> headers = {...extraHeaders};
+        if sse {
+            headers["Accept"] = TEXT_EVENT_STREAM;
+        }
+        RetryConfig rc = self.retryConfig;
+        int attempt = 0;
+        decimal delay = rc.initialDelay;
+        while true {
+            [http:Response, string?]|RetryableError|ai:Error result = self.openStreamOnce(path, body, headers);
+            if result is [http:Response, string?]|ai:Error {
+                return result;
+            }
+            if attempt >= rc.maxRetries {
+                return error ai:LlmConnectionError(
+                    string `${result.message()} (retries exhausted after ${rc.maxRetries} attempts)`, result.cause());
+            }
+            runtime:sleep(delay);
+            delay = decimal:min(delay * rc.backoffFactor, rc.maxDelay);
+            attempt += 1;
+        }
+    }
+
+    isolated function openStreamOnce(string path, json body, map<string> extraHeaders)
+            returns [http:Response, string?]|RetryableError|ai:Error {
+        string payload = body.toJsonString();
+        map<string>|error headers = self.signedHeadersFor("POST", path, payload, extraHeaders);
+        if headers is error {
+            return error ai:Error("Failed to sign the Bedrock request", headers);
+        }
+        http:Request req = new;
+        req.setTextPayload(payload, contentType = APPLICATION_JSON);
+        foreach [string, string] [k, v] in headers.entries() {
+            req.setHeader(k, v);
+        }
+        http:Response|error resp = self.httpClient->post(path, req);
+        if resp is error {
+            return error RetryableError(string `Connection error while calling Bedrock at '${self.host}'`, resp);
+        }
+        string? requestId = optionalHeader(resp, "x-amzn-RequestId") ?: optionalHeader(resp, "x-request-id");
+        if resp.statusCode >= 200 && resp.statusCode < 300 {
+            return [resp, requestId];
+        }
+        RetryableError|ConflictError|ai:Error err = self.mapErrorStatus(resp, requestId, streaming = true);
+        return err is ConflictError ? error ai:Error(err.message()) : err;
+    }
+
     // A `()` body is signed as the empty string.
     isolated function executeRequest(string method, string path, json? body, map<string> extraHeaders = {})
             returns TransportResponse|ai:Error {
@@ -170,6 +222,13 @@ isolated client class BedrockTransport {
             }
             return {body: jsonBody, headers: responseHeaders};
         }
+        return self.mapErrorStatus(resp, requestId);
+    }
+
+    // A non-2xx response as an error. `streaming` picks the IAM action named for a 403.
+    isolated function mapErrorStatus(http:Response resp, string? requestId, boolean streaming = false)
+            returns RetryableError|ConflictError|ai:Error {
+        int status = resp.statusCode;
         string detail = self.errorDetail(resp);
         if requestId is string {
             detail += string ` (request id: ${requestId})`;
@@ -196,7 +255,9 @@ isolated client class BedrockTransport {
                 string hint = agent
                     ? " Knowledge base ingestion needs BOTH 'bedrock:StartIngestionJob' and " +
                         "'bedrock:IngestKnowledgeBaseDocuments' — either alone is insufficient."
-                    : "";
+                    // Streaming has its own IAM action, so a role that can call `chat`
+                    // can still be denied a stream.
+                    : streaming ? " Streaming needs the 'bedrock:InvokeModelWithResponseStream' permission." : "";
                 return error ai:Error(string `Bedrock AccessDeniedException (HTTP 403): ${detail}.${hint}`);
             }
             404 => {

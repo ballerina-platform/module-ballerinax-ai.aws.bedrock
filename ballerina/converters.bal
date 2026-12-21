@@ -19,7 +19,7 @@ final readonly & ModelConverter CONVERSE_CONVERTER = {
     encode: encodeConverse,
     decode: decodeConverse,
     toolChoice: CONVERSE_TOOL_CHOICE,
-    supportsStreaming: true,
+    streamDialect: CONVERSE_STREAM,
     dialect: "Converse",
     supports: {stopSequences: true, thinking: true, effort: true, reasoningEffort: true}
 };
@@ -29,7 +29,7 @@ final readonly & ModelConverter INVOKE_ANTHROPIC_CONVERTER = {
     encode: encodeInvokeAnthropic,
     decode: decodeAnthropicMessages,
     toolChoice: ANTHROPIC_TOOL_CHOICE,
-    supportsStreaming: true,
+    streamDialect: ANTHROPIC_STREAM,
     dialect: "Anthropic Messages (InvokeModel)",
     supports: {stopSequences: true, thinking: true, effort: true, reasoningEffort: false}
 };
@@ -40,7 +40,7 @@ final readonly & ModelConverter NATIVE_MESSAGES_CONVERTER = {
     encode: encodeNativeMessages,
     decode: decodeAnthropicMessages,
     toolChoice: ANTHROPIC_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: ANTHROPIC_STREAM,
     dialect: "Anthropic Messages",
     supports: {stopSequences: true, thinking: true, effort: true, reasoningEffort: false}
 };
@@ -52,7 +52,7 @@ final readonly & ModelConverter NATIVE_RESPONSES_CONVERTER = {
     decode: decodeResponses,
     // A flat `tool_choice`, unlike Chat Completions.
     toolChoice: RESPONSES_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: RESPONSES_STREAM,
     dialect: "OpenAI Responses",
     supports: {stopSequences: false, thinking: false, effort: false, reasoningEffort: true}
 };
@@ -63,7 +63,7 @@ final readonly & ModelConverter NATIVE_CHAT_CONVERTER = {
     encode: encodeOpenAIChat,
     decode: decodeOpenAIChat,
     toolChoice: OPENAI_CHAT_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: OPENAI_CHAT_STREAM,
     dialect: "OpenAI Chat Completions",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: true}
 };
@@ -73,7 +73,7 @@ final readonly & ModelConverter NATIVE_OPENAI_MODEL_CHAT_CONVERTER = {
     encode: encodeOpenAIModelChat,
     decode: decodeOpenAIChat,
     toolChoice: OPENAI_CHAT_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: OPENAI_CHAT_STREAM,
     dialect: "OpenAI Chat Completions",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: true}
 };
@@ -83,7 +83,7 @@ final readonly & ModelConverter INVOKE_NOVA_CONVERTER = {
     encode: encodeNovaInvoke,
     decode: decodeConverse,
     toolChoice: CONVERSE_TOOL_CHOICE,
-    supportsStreaming: true,
+    streamDialect: CONVERSE_STREAM,
     dialect: "Nova (InvokeModel)",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: false}
 };
@@ -94,7 +94,7 @@ final readonly & ModelConverter INVOKE_OPENAI_CHAT_CONVERTER = {
     encode: encodeOpenAIChat,
     decode: decodeOpenAIChat,
     toolChoice: OPENAI_CHAT_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: OPENAI_CHAT_STREAM,
     dialect: "OpenAI Chat Completions (InvokeModel)",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: true}
 };
@@ -104,7 +104,7 @@ final readonly & ModelConverter INVOKE_OPENAI_MODEL_CHAT_CONVERTER = {
     encode: encodeOpenAIModelChat,
     decode: decodeOpenAIChat,
     toolChoice: OPENAI_CHAT_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: OPENAI_CHAT_STREAM,
     dialect: "OpenAI Chat Completions (InvokeModel)",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: true}
 };
@@ -114,7 +114,7 @@ final readonly & ModelConverter INVOKE_DEEPSEEK_CONVERTER = {
     encode: encodeDeepSeekInvoke,
     decode: decodeDeepSeekInvoke,
     toolChoice: NO_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: TEXT_COMPLETION_STREAM,
     dialect: "DeepSeek text completion (InvokeModel)",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: false}
 };
@@ -124,7 +124,7 @@ final readonly & ModelConverter INVOKE_MISTRAL_CHAT_CONVERTER = {
     encode: encodeMistralChat,
     decode: decodeMistralChat,
     toolChoice: MISTRAL_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: OPENAI_CHAT_STREAM,
     dialect: "Mistral chat completion (InvokeModel)",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: false}
 };
@@ -134,7 +134,7 @@ final readonly & ModelConverter INVOKE_MISTRAL_TEXT_CONVERTER = {
     encode: encodeMistralText,
     decode: decodeMistralText,
     toolChoice: NO_TOOL_CHOICE,
-    supportsStreaming: false,
+    streamDialect: TEXT_COMPLETION_STREAM,
     dialect: "Mistral text completion (InvokeModel)",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: false}
 };

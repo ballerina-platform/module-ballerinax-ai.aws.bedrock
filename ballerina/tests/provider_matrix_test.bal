@@ -120,8 +120,7 @@ function providerCases() returns ProviderCase[] => [
     ["ConverseModelProvider", false]
 ];
 
-function matrixProvider(string name) returns ai:ModelProvider|error {
-    aws:EndpointConfig ep = MATRIX_ENDPOINT;
+function matrixProvider(string name, aws:EndpointConfig ep = MATRIX_ENDPOINT) returns ai:ModelProvider|error {
     match name {
         "RuntimeAnthropic CONVERSE" => {
             return new RuntimeAnthropicModelProvider(CLAUDE_SONNET_4_6, TEST_CREDS, "us-east-1", endpoint = ep);
