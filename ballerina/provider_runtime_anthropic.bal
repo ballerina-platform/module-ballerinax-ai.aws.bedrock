@@ -90,6 +90,38 @@ public isolated distinct client class RuntimeAnthropicModelProvider {
         => runChat(self.api, self.wireModelId, self.converter, self.transport,
             self.extraHeaders, self.params, messages, tools, stop);
 
+    # Sends a chat request to the model and streams back the answer as it is generated.
+    #
+    # The returned stream holds the HTTP connection to the model and the observability span open
+    # until it is read to the end or closed. Call `close()` on the stream when you stop reading it
+    # early, or the connection and the span stay open.
+    #
+    # + messages - Chat messages or a single user message
+    # + tools - Tool definitions for function calling
+    # + stop - Stop sequence; overrides configured `stopSequences`
+    # + return - A stream of assistant message chunks, or an `ai:Error`
+    isolated remote function chatAsStream(ai:ChatMessage[]|ai:ChatUserMessage messages,
+            ai:ChatCompletionFunctions[] tools = [], string? stop = ())
+            returns stream<ai:ChatMessageChunk, ai:Error?>|ai:Error
+        => runChatAsStream(streamRoute(self.api, self.wireModelId, self.converter, self.extraHeaders,
+            self.params), self.transport, messages, tools, stop);
+
+    # Sends the prompt to the model and streams back the answer as text fragments.
+    #
+    # Streaming produces text only; use `generate` for structured output. When the model stops at
+    # its token limit or its content filter, the stream ends with an `ai:LlmInvalidGenerationError`
+    # after the text received so far.
+    #
+    # The returned stream holds the HTTP connection to the model and the observability span open
+    # until it is read to the end or closed. Call `close()` on the stream when you stop reading it
+    # early, or the connection and the span stay open.
+    #
+    # + prompt - The prompt to send
+    # + return - A stream of text fragments, or an `ai:Error`
+    isolated remote function generateAsStream(ai:Prompt prompt) returns stream<string, ai:Error?>|ai:Error
+        => runGenerateAsStream(streamRoute(self.api, self.wireModelId, self.converter, self.extraHeaders,
+            self.params), self.transport, prompt);
+
     # Generates a value of the expected type.
     #
     # + prompt - The prompt to use in the chat request

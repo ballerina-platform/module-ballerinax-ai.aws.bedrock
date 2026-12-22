@@ -130,6 +130,21 @@ isolated function runtimePath(Route route) returns string|error {
     return error(string `no bedrock-runtime path for api '${route.api}'`);
 }
 
+// The path of the streaming operation for a route's wire path. Converse and InvokeModel
+// stream from sibling operations; the other APIs stream from the same path when the body
+// asks for it.
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html
+isolated function streamingPath(string wirePath) returns string {
+    if wirePath.endsWith("/converse") {
+        return wirePath + "-stream";
+    }
+    if wirePath.endsWith("/invoke") {
+        return wirePath + "-with-response-stream";
+    }
+    return wirePath;
+}
+
 isolated function isPathAddressed(ApiFamily api) returns boolean
     => api == CONVERSE || api == INVOKE;
 

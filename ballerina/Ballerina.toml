@@ -17,6 +17,12 @@ export = true
 [build-options]
 observabilityIncluded = true
 
+# The release of `ballerina/ai` that adds `chatAsStream` and `generateAsStream` to `ai:ModelProvider`.
+[[dependency]]
+org = "ballerina"
+name = "ai"
+version = "1.20.0"
+
 [platform.java25]
 graalvmCompatible = true
 
