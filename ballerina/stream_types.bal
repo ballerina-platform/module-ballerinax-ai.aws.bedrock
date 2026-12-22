@@ -34,6 +34,9 @@ type StreamEvent record {|
     string eventType;
     # The event's JSON body
     json payload;
+    # Whether the event carries Bedrock's `amazon-bedrock-guardrailAction: INTERVENED`: a
+    # guardrail blocked the answer, and the text that follows is the guardrail's own message
+    boolean guardrailIntervened = false;
 |};
 
 // The event an SSE source returns for the `[DONE]` sentinel, which ends the OpenAI
@@ -104,7 +107,10 @@ enum StreamDialect {
     RESPONSES_STREAM,
     # The InvokeModel text-completion formats: Mistral text (`outputs`) and DeepSeek R1
     # (`choices`)
-    TEXT_COMPLETION_STREAM
+    TEXT_COMPLETION_STREAM,
+    # DeepSeek R1 text completion. The prompt opens `<think>`, so the text before `</think>` is
+    # the model's reasoning and the text after it the answer
+    REASONING_TEXT_COMPLETION_STREAM
 }
 
 // Whether an API streams server-sent events rather than AWS's binary event stream.
@@ -125,6 +131,9 @@ isolated function newStreamDecoder(StreamDialect dialect) returns StreamChunkDec
         }
         TEXT_COMPLETION_STREAM => {
             return new TextCompletionStreamDecoder();
+        }
+        REASONING_TEXT_COMPLETION_STREAM => {
+            return new TextCompletionStreamDecoder(opensWithReasoning = true);
         }
     }
     return new ConverseStreamDecoder();
@@ -320,3 +329,9 @@ isolated function toFunctionCalls(StreamedToolCall[] calls) returns ai:FunctionC
     }
     return result;
 }
+
+// Whether an InvokeModel or Chat Completions event says a guardrail blocked the answer, in
+// the body field that the buffered decoders read with `invokeGuardrailAction`. Converse
+// reports it as the `guardrail_intervened` stop reason instead.
+isolated function guardrailIntervened(json payload) returns boolean
+    => payload is map<json> && invokeGuardrailAction(payload) == INTERVENED;

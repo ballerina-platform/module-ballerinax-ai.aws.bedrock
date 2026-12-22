@@ -23,6 +23,7 @@ import ballerina/ai;
 //     response.output_item.added                a new `message`, `reasoning` or `function_call` item
 //     response.output_text.delta                a text fragment
 //     response.function_call_arguments.delta    an argument fragment of a call
+//     response.reasoning_text.delta             a fragment of the full reasoning
 //     response.reasoning_summary_text.delta     a fragment of the reasoning summary
 //     response.completed / .incomplete          the finished response, with `usage`
 //
@@ -48,6 +49,10 @@ class ResponsesStreamDecoder {
     private final ToolIndexMap toolIndex = new;
     // A completed response that called tools finishes with `TOOL_CALLS`, not `STOP`.
     private boolean sawToolCall = false;
+    // A model can stream both its full reasoning and a summary of it. The full text is sent;
+    // the summary only until the full text starts, so a model that sends just a summary
+    // still shows its reasoning.
+    private boolean sawReasoningText = false;
 
     isolated function decode(string eventType, json payload) returns StreamUpdate|ai:Error? {
         map<json> p = payload is map<json> ? payload : {};
@@ -71,8 +76,12 @@ class ResponsesStreamDecoder {
                 int index = self.toolIndex.indexFor(intField(p, "output_index") ?: 0);
                 return toolCallUpdate(toolCallChunk(index, arguments = partial));
             }
-            RESPONSES_EVT_REASONING_SUMMARY_DELTA|RESPONSES_EVT_REASONING_TEXT_DELTA => {
+            RESPONSES_EVT_REASONING_TEXT_DELTA => {
+                self.sawReasoningText = true;
                 return reasoningUpdate(strField(p, "delta"));
+            }
+            RESPONSES_EVT_REASONING_SUMMARY_DELTA => {
+                return self.sawReasoningText ? () : reasoningUpdate(strField(p, "delta"));
             }
             RESPONSES_EVT_COMPLETED|RESPONSES_EVT_INCOMPLETE => {
                 return self.decodeTerminal(p);

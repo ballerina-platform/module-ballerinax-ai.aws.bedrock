@@ -451,3 +451,66 @@ function testARefusedImageIsAnErrorBeforeAnyStream() returns error? {
         provider->chatAsStream({role: ai:USER, content: `Describe ${image}`});
     test:assertTrue(chunks is ai:Error, "expected an error, got a stream");
 }
+
+@test:Config {}
+function testAThrottledOrUnavailableStreamIsRetried() returns error? {
+    RetryConfig quickRetry = {initialDelay: 0.01, maxRetries: 2};
+    ApiFamily[] apis = [CONVERSE, INVOKE, MESSAGES];
+    foreach ApiFamily api in apis {
+        foreach string scenario in [SCENARIO_THROTTLED_ONCE, SCENARIO_UNAVAILABLE_ONCE] {
+            string label = string `${api} ${scenario}`;
+            RuntimeAnthropicModelProvider provider = check new (CLAUDE_SONNET_4_6, TEST_CREDS, "us-east-1",
+                <AnthropicRuntimeApi>api, STREAM_ENDPOINT, retryConfig = quickRetry);
+            ReadStream read = check chatChunks(provider,
+                [{role: ai:USER, content: string `scenario:${scenario} What is the weather?`}]);
+            test:assertEquals(read.err, (), label);
+            test:assertEquals(joinedContent(read.chunks), "Hello world", label);
+            test:assertEquals(finishReasons(read.chunks), [ai:STOP], label);
+        }
+    }
+}
+
+@test:Config {}
+function testAStreamThatStaysThrottledEndsWithAConnectionError() returns error? {
+    // A model no other test sends this scenario to, so this is its first, failing, attempt.
+    ConverseModelProvider provider = check new ("us.meta.llama3-3-70b-instruct-v1:0", TEST_CREDS, "us-east-1",
+        STREAM_ENDPOINT, retryConfig = {maxRetries: 0});
+    stream<ai:ChatMessageChunk, ai:Error?>|ai:Error chunks = provider->chatAsStream(
+        {role: ai:USER, content: "scenario:throttledOnce Hi"});
+    if chunks !is ai:LlmConnectionError {
+        test:assertFail(string `expected a connection error, got ${(typeof chunks).toString()}`);
+    }
+    test:assertTrue(chunks.message().includes("HTTP 429"), chunks.message());
+}
+
+@test:Config {}
+function testDeepSeekR1ReasoningIsNotPartOfTheAnswer() returns error? {
+    // The stand-in splits `</think>` across two events.
+    ReadStream read = check chatStream(STREAM_CASE_DEEPSEEK_R1, SCENARIO_TEXT);
+    test:assertEquals(read.err, ());
+    test:assertEquals(joinedReasoning(read.chunks), "Let me think.");
+    test:assertEquals(joinedContent(read.chunks), "Hello world");
+    test:assertEquals(finishReasons(read.chunks), [ai:STOP]);
+    ai:ModelProvider provider = check streamProvider(STREAM_CASE_DEEPSEEK_R1);
+    [string[], ai:Error?] [fragments, err] = check generateText(provider, `scenario:text Hi`);
+    test:assertEquals(err, ());
+    test:assertEquals(string:'join("", ...fragments), "Hello world");
+}
+
+@test:Config {}
+function testAGuardrailBlockIsAContentFilter() returns error? {
+    // InvokeModel and Chat Completions report a guardrail in a body field, on the last event
+    // the stand-in sends, which for some formats comes after the stop reason.
+    foreach string name in streamCases() {
+        ApiFamily api = streamCaseApi(name);
+        if api != INVOKE && api != CHAT_COMPLETIONS {
+            continue;
+        }
+        ReadStream read = check chatStream(name, SCENARIO_GUARDRAIL);
+        test:assertEquals(read.err, (), name);
+        test:assertEquals(finishReasons(read.chunks), [ai:CONTENT_FILTER], name);
+        ai:ModelProvider provider = check streamProvider(name);
+        [string[], ai:Error?] [_, err] = check generateText(provider, `scenario:${SCENARIO_GUARDRAIL}`);
+        test:assertTrue(err is ai:LlmInvalidGenerationError, string `${name}: ${describe(err)}`);
+    }
+}

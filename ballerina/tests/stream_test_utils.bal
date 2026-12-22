@@ -108,6 +108,12 @@ const SCENARIO_UNKNOWN_REASON = "unknownReason";
 const SCENARIO_NO_REASON = "noReason";
 const SCENARIO_HTTP_ERROR = "httpError";
 const SCENARIO_FORBIDDEN = "forbidden";
+// The first request of the scenario fails with the status; the next one streams text.
+const SCENARIO_THROTTLED_ONCE = "throttledOnce";
+const SCENARIO_UNAVAILABLE_ONCE = "unavailableOnce";
+// Text, with the last event saying a guardrail intervened.
+const SCENARIO_GUARDRAIL = "guardrail";
+const GUARDRAIL_FIELD = "amazon-bedrock-guardrailAction";
 
 const MOCK_ERROR_MESSAGE = "The model is overloaded";
 
@@ -121,10 +127,20 @@ type MockEvent record {|
     string? errorMessage = ();
     # Set for a payload that is not JSON
     boolean malformed = false;
+    # Set to add Bedrock's `amazon-bedrock-guardrailAction: INTERVENED` beside the event
+    boolean guardrail = false;
 |};
 
 final readonly & MockEvent MOCK_ERROR = {errorMessage: MOCK_ERROR_MESSAGE};
 final readonly & MockEvent MOCK_MALFORMED = {malformed: true};
+
+// The events, with the last one marked as a guardrail intervention when `marked` is set.
+isolated function withGuardrail(MockEvent[] events, boolean marked) returns MockEvent[] {
+    if marked && events.length() > 0 {
+        events[events.length() - 1].guardrail = true;
+    }
+    return events;
+}
 
 // The events of a ConverseStream response.
 isolated function converseScript(string scenario) returns MockEvent[] {
@@ -384,6 +400,18 @@ isolated function responsesScript(string scenario) returns MockEvent[] {
 // The events of an InvokeModel text-completion stream: Mistral text (`outputs`) or DeepSeek R1
 // (`choices`).
 isolated function textCompletionScript(string scenario, string arrayKey) returns MockEvent[] {
+    // DeepSeek R1 reasons first: its prompt opens `<think>`. The closing tag is split across
+    // two events.
+    MockEvent[] events = arrayKey == "choices"
+        ? [{payload: {choices: [{text: "Let me think.</th", stop_reason: ()}]}},
+            {payload: {choices: [{text: "ink>\n\n", stop_reason: ()}]}}]
+        : [];
+    events.push(...textCompletionAnswer(scenario, arrayKey));
+    return events;
+}
+
+// The answer events of a text-completion stream.
+isolated function textCompletionAnswer(string scenario, string arrayKey) returns MockEvent[] {
     final isolated function (string, string?) returns MockEvent out = (t, r) =>
         {payload: {[arrayKey]: [{text: t, stop_reason: r}]}};
     final isolated function (string, string) returns MockEvent last = (t, r) =>
@@ -441,6 +469,9 @@ isolated function invokeStreamBody(MockEvent[] events, boolean namedEvents = fal
             body.push(...check invokeFrame("{not json"));
         } else {
             json modelEvent = namedEvents ? {[e.name]: e.payload} : e.payload;
+            if e.guardrail && modelEvent is map<json> {
+                modelEvent[GUARDRAIL_FIELD] = "INTERVENED";
+            }
             body.push(...check invokeFrame(modelEvent.toJsonString()));
         }
     }
@@ -462,7 +493,11 @@ isolated function sseBody(MockEvent[] events, boolean named, json errorEvent, bo
             ended = true;
         } else {
             body += named ? string `event: ${e.name}` + "\n" : "";
-            body += string `data: ${e.payload.toJsonString()}` + "\n\n";
+            json payload = e.payload;
+            if e.guardrail && payload is map<json> {
+                payload = merged(payload, {[GUARDRAIL_FIELD]: "INTERVENED"});
+            }
+            body += string `data: ${payload.toJsonString()}` + "\n\n";
         }
     }
     return done && !ended ? body + "data: [DONE]\n\n" : body;
@@ -483,6 +518,9 @@ type RecordedStreamRequest record {|
 |};
 
 isolated RecordedStreamRequest? lastStreamRequest = ();
+
+// The paths and scenarios that have already failed once.
+isolated map<boolean> failedOnce = {};
 
 isolated function recordedStreamRequest() returns RecordedStreamRequest|error {
     lock {
@@ -519,44 +557,61 @@ isolated function streamMockResponse(http:Request req) returns http:Response|err
         lastStreamRequest = {path, body: body.cloneReadOnly(), accept: accept is string ? accept : ()};
     }
     string scenario = scenarioOf(body.toJsonString());
+    boolean guardrail = scenario == SCENARIO_GUARDRAIL;
+    if guardrail {
+        scenario = SCENARIO_TEXT;
+    }
     http:Response res = new;
     res.setHeader("x-amzn-RequestId", MOCK_REQUEST_ID);
+    if scenario == SCENARIO_THROTTLED_ONCE || scenario == SCENARIO_UNAVAILABLE_ONCE {
+        boolean firstAttempt;
+        lock {
+            firstAttempt = !failedOnce.hasKey(path + scenario);
+            failedOnce[path + scenario] = true;
+        }
+        if firstAttempt {
+            res.statusCode = scenario == SCENARIO_THROTTLED_ONCE ? 429 : 503;
+            res.setJsonPayload({message: "Try again"});
+            return res;
+        }
+        scenario = SCENARIO_TEXT;
+    }
     if scenario == SCENARIO_HTTP_ERROR || scenario == SCENARIO_FORBIDDEN {
         res.statusCode = scenario == SCENARIO_HTTP_ERROR ? 400 : 403;
         res.setJsonPayload({message: scenario == SCENARIO_HTTP_ERROR ? "The request is invalid" : "Not allowed"});
         return res;
     }
     if path.endsWith("/converse-stream") {
-        res.setBinaryPayload(check converseStreamBody(converseScript(scenario)), "application/vnd.amazon.eventstream");
+        res.setBinaryPayload(check converseStreamBody(withGuardrail(converseScript(scenario), guardrail)), "application/vnd.amazon.eventstream");
         return res;
     }
     if path.endsWith("/invoke-with-response-stream") {
         byte[] streamBody;
         if path.includes("anthropic.") {
-            streamBody = check invokeStreamBody(anthropicScript(scenario));
+            streamBody = check invokeStreamBody(withGuardrail(anthropicScript(scenario), guardrail));
         } else if path.includes("amazon.nova") {
-            streamBody = check invokeStreamBody(converseScript(scenario), true);
+            streamBody = check invokeStreamBody(withGuardrail(converseScript(scenario), guardrail), true);
         } else if path.includes("mistral.mistral-7b") {
-            streamBody = check invokeStreamBody(textCompletionScript(scenario, "outputs"));
+            streamBody = check invokeStreamBody(withGuardrail(textCompletionScript(scenario, "outputs"), guardrail));
         } else if path.includes("deepseek.r1") {
-            streamBody = check invokeStreamBody(textCompletionScript(scenario, "choices"));
+            streamBody = check invokeStreamBody(withGuardrail(textCompletionScript(scenario, "choices"), guardrail));
         } else if path.includes("mistral.") {
-            streamBody = check invokeStreamBody(openAIChatScript(scenario, "stop_reason", true));
+            streamBody = check invokeStreamBody(withGuardrail(openAIChatScript(scenario, "stop_reason", true), guardrail));
         } else {
-            streamBody = check invokeStreamBody(openAIChatScript(scenario, invoke = true));
+            streamBody = check invokeStreamBody(withGuardrail(openAIChatScript(scenario, invoke = true), guardrail));
         }
         res.setBinaryPayload(streamBody, "application/vnd.amazon.eventstream");
         return res;
     }
     string sse;
     if path.endsWith("/anthropic/v1/messages") {
-        sse = sseBody(anthropicScript(scenario), true,
+        sse = sseBody(withGuardrail(anthropicScript(scenario), guardrail), true,
                 {'type: "error", 'error: {'type: "overloaded_error", message: MOCK_ERROR_MESSAGE}}, false);
     } else if path.endsWith("/chat/completions") {
-        sse = sseBody(openAIChatScript(scenario), false,
+        sse = sseBody(withGuardrail(openAIChatScript(scenario), guardrail), false,
                 {'error: {message: MOCK_ERROR_MESSAGE, 'type: "server_error"}}, scenario != SCENARIO_CUTOFF);
     } else if path.endsWith("/responses") {
-        sse = sseBody(responsesScript(scenario), true,
+        sse = sseBody(withGuardrail(responsesScript(scenario), guardrail), true,
                 {'type: "error", code: "server_error", message: MOCK_ERROR_MESSAGE}, false);
     } else {
         res.statusCode = 404;

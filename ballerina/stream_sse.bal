@@ -64,7 +64,7 @@ class SseEventSource {
             if name == SSE_EVT_ERROR {
                 return modelStreamError(payload);
             }
-            return {eventType: name, payload};
+            return {eventType: name, payload, guardrailIntervened: guardrailIntervened(payload)};
         }
     }
 

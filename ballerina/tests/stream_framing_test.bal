@@ -207,3 +207,15 @@ function testABodyEndingBetweenFramesEndsTheEvents() returns error? {
     test:assertEquals(events.close(), ());
     test:assertEquals(events.close(), ());
 }
+
+@test:Config {}
+function testAnErrorFrameIsAnErrorWithItsHeaders() returns error? {
+    byte[] frame = check buildFrame({[HDR_MESSAGE_TYPE]: "error", ":error-code": "InternalFailure",
+        ":error-message": "The service failed"}, "");
+    EventStreamEventSource events = eventSource([frame]);
+    StreamEvent|ai:Error? event = events.next();
+    if event !is ai:LlmInvalidResponseError {
+        test:assertFail("expected an error");
+    }
+    test:assertEquals(event.message(), "The Bedrock stream returned an error (InternalFailure): The service failed");
+}

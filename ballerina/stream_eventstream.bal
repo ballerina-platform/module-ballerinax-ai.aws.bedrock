@@ -38,10 +38,11 @@ import ballerina/lang.array;
 // depends on its type.
 // https://docs.aws.amazon.com/AmazonS3/latest/API/RESTSelectObjectAppendix.html
 
-// Bytes asked for per read of the response body. A read can return fewer bytes, but it
-// waits until it has this many or the body ends, so a size above the smallest frame
-// (about 117 bytes) can hold back a complete frame until the next one arrives.
-const int STREAM_READ_SIZE = 16;
+// Bytes asked for per read of the response body. A read waits until it has this many or the
+// body ends, so any size above 1 holds back the last bytes of a frame, and with them the
+// whole event, until the next frame arrives: after a pause, such as before a tool call,
+// the event is late by the length of the pause.
+const int STREAM_READ_SIZE = 1;
 
 // The prelude: `totalLen`, `headersLen`, `preludeCrc`.
 const int EVENTSTREAM_PRELUDE_LEN = 12;
@@ -68,9 +69,14 @@ const int HDR_UUID = 9;
 const HDR_EVENT_TYPE = ":event-type";
 const HDR_MESSAGE_TYPE = ":message-type";
 const HDR_EXCEPTION_TYPE = ":exception-type";
+const HDR_ERROR_CODE = ":error-code";
+const HDR_ERROR_MESSAGE = ":error-message";
 
 // The `:message-type` of a frame that carries a service exception instead of an event.
 const EVENTSTREAM_MSG_TYPE_EXCEPTION = "exception";
+// The `:message-type` of a frame that carries an error in its `:error-code` and
+// `:error-message` headers, with no payload to read.
+const EVENTSTREAM_MSG_TYPE_ERROR = "error";
 
 # One event-stream message: its string headers and its raw payload.
 type EventStreamFrame record {|
@@ -275,11 +281,21 @@ class EventStreamEventSource {
                 ? string `The Bedrock stream returned an error (${kind}): ${message}`
                 : string `The Bedrock stream returned an error (${kind})`);
         }
+        if frame.headers[HDR_MESSAGE_TYPE] == EVENTSTREAM_MSG_TYPE_ERROR {
+            string code = frame.headers[HDR_ERROR_CODE] ?: "unknownError";
+            string? message = frame.headers[HDR_ERROR_MESSAGE];
+            return error ai:LlmInvalidResponseError(message is string
+                ? string `The Bedrock stream returned an error (${code}): ${message}`
+                : string `The Bedrock stream returned an error (${code})`);
+        }
         json payload = check framePayloadAsJson(frame);
         string eventType = frame.headers[HDR_EVENT_TYPE] ?: "";
         if self.unwrapBytes {
             payload = check unwrapInvokeChunk(payload);
+            // Read before Nova's event is unwrapped: the field sits beside the event.
+            boolean intervened = guardrailIntervened(payload);
             [eventType, payload] = unwrapNamedEvent(eventType, payload);
+            return {eventType, payload, guardrailIntervened: intervened};
         }
         return {eventType, payload};
     }

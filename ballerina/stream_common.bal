@@ -213,6 +213,17 @@ class BedrockChunkIterator {
     private boolean finishSent = false;
     // Set when the last chunk has gone out; the next call ends the stream.
     private boolean ending = false;
+    // Set once an event says a guardrail blocked the answer: the finish reason is then
+    // `CONTENT_FILTER`, whatever the model's stop reason, as `chat()` reports it.
+    private boolean guardrailIntervened = false;
+    // The finish reason, held until the body ends: an event after the stop reason can still
+    // say a guardrail intervened.
+    private ai:FinishReason? pendingFinish = ();
+    // The model's own stop reason, recorded on the span when the stream ends.
+    private string? rawFinishReason = ();
+    // An error that ended the stream after the finish reason arrived: the finish chunk goes out
+    // first, and this on the next read.
+    private ai:Error? deferredError = ();
     private final string[] contentFragments = [];
     private final map<StreamedToolCall> toolCalls = {};
 
@@ -229,6 +240,11 @@ class BedrockChunkIterator {
         if self.done {
             return ();
         }
+        ai:Error? deferred = self.deferredError;
+        if deferred is ai:Error {
+            self.deferredError = ();
+            return self.failWith(deferred);
+        }
         if self.ending {
             return self.endNormally();
         }
@@ -239,22 +255,25 @@ class BedrockChunkIterator {
                     log:printWarn("Failed to read the end of a completed Bedrock response stream", event);
                     return self.endNormally();
                 }
-                return self.failWith(event);
+                return self.failAfterFinish(event);
             }
             if event is () {
                 if self.completed {
                     return self.endNormally();
                 }
-                return self.failWith(error ai:LlmConnectionError(
+                return self.failAfterFinish(error ai:LlmConnectionError(
                     "The Bedrock response stream ended before the response was complete"));
             }
             if event.eventType == STREAM_DONE_EVENT {
                 self.completed = true;
                 return self.endNormally();
             }
+            if event.guardrailIntervened {
+                self.guardrailIntervened = true;
+            }
             StreamUpdate|ai:Error? update = self.decoder.decode(event.eventType, event.payload);
             if update is ai:Error {
-                return self.failWith(update);
+                return self.failAfterFinish(update);
             }
             if update is () {
                 continue;
@@ -262,7 +281,15 @@ class BedrockChunkIterator {
             self.keep(update);
             ai:ChatMessageChunk? chunk = update?.chunk;
             if chunk is ai:ChatMessageChunk {
-                return self.emit(chunk);
+                ai:FinishReason? reason = chunk?.finishReason;
+                if reason is ai:FinishReason {
+                    self.pendingFinish = self.pendingFinish ?: reason;
+                    _ = chunk.removeIfHasKey("finishReason");
+                }
+                // More than the role: the rest of a chunk that came with the finish reason.
+                if chunk.length() > 1 {
+                    return self.emit(chunk);
+                }
             }
         }
     }
@@ -298,11 +325,7 @@ class BedrockChunkIterator {
             self.inputTokens = usage?.inputTokens ?: self.inputTokens;
             self.outputTokens = usage?.outputTokens ?: self.outputTokens;
         }
-        string? rawFinishReason = update?.rawFinishReason;
-        if rawFinishReason is string {
-            // The same value `chat()` records: an unknown reason is kept as sent.
-            self.llmSpan().addFinishReason(finishReason(rawFinishReason));
-        }
+        self.rawFinishReason = self.rawFinishReason ?: update?.rawFinishReason;
         if update.completed {
             self.completed = true;
         }
@@ -317,6 +340,9 @@ class BedrockChunkIterator {
         }
         if chunk?.finishReason is ai:FinishReason {
             self.finishSent = true;
+            if self.guardrailIntervened {
+                chunk.finishReason = ai:CONTENT_FILTER;
+            }
         }
         if self.recordOutput {
             self.collectOutput(chunk);
@@ -329,13 +355,24 @@ class BedrockChunkIterator {
     private isolated function endNormally() returns record {|ai:ChatMessageChunk value;|}? {
         if !self.finishSent {
             self.ending = true;
-            return self.emit({role: ai:ASSISTANT, finishReason: ai:OTHER});
+            return self.emit({role: ai:ASSISTANT, finishReason: self.pendingFinish ?: ai:OTHER});
         }
         ai:Error? ignored = self.finish((), false);
         if ignored is ai:Error {
             // `finish` only returns an error when the caller closes the stream.
         }
         return ();
+    }
+
+    // Ends the stream with `err`. A finish reason that arrived before it goes out first, so the
+    // caller still learns why the answer stopped, as `ai:toTextStream` needs.
+    private isolated function failAfterFinish(ai:Error err) returns record {|ai:ChatMessageChunk value;|}|ai:Error {
+        ai:FinishReason? reason = self.pendingFinish;
+        if reason is ai:FinishReason && !self.finishSent {
+            self.deferredError = err;
+            return self.emit({role: ai:ASSISTANT, finishReason: reason});
+        }
+        return self.failWith(err);
     }
 
     // Ends the stream with `err` and returns it.
@@ -369,6 +406,11 @@ class BedrockChunkIterator {
         int? outputTokens = self.outputTokens;
         if outputTokens is int {
             span.addOutputTokenCount(outputTokens);
+        }
+        string? rawFinishReason = self.rawFinishReason;
+        if rawFinishReason is string {
+            // The same value `chat()` records: an unknown reason is kept as sent.
+            span.addFinishReason(self.guardrailIntervened ? FINISH_CONTENT_FILTER : finishReason(rawFinishReason));
         }
         ai:ChatAssistantMessage? output = self.outputMessage();
         if output is ai:ChatAssistantMessage {

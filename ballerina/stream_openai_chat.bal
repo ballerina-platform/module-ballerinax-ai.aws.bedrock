@@ -27,6 +27,11 @@ class OpenAIChatStreamDecoder {
     // Tool-call indexes whose first fragment has gone out. Some models repeat the id and
     // name on later fragments; they are sent once.
     private final map<boolean> announced = {};
+    // The index given to the latest call that came without one, and the next free index for
+    // such a call.
+    private int lastUnindexed = 0;
+    private int nextUnindexed = 0;
+    private string? lastUnindexedId = ();
 
     isolated function decode(string eventType, json payload) returns StreamUpdate|ai:Error? {
         map<json> p = payload is map<json> ? payload : {};
@@ -86,9 +91,9 @@ class OpenAIChatStreamDecoder {
             return;
         }
         ai:ToolCallChunk[] calls = [];
-        foreach [int, json] [position, call] in toolCalls.enumerate() {
+        foreach json call in toolCalls {
             if call is map<json> {
-                ai:ToolCallChunk? mapped = self.mapToolCall(call, position);
+                ai:ToolCallChunk? mapped = self.mapToolCall(call);
                 if mapped is ai:ToolCallChunk {
                     calls.push(mapped);
                 }
@@ -99,11 +104,27 @@ class OpenAIChatStreamDecoder {
         }
     }
 
-    // `tool_calls[].index` already numbers the tool calls from 0. The position in the array
-    // stands in for a model that leaves it out, which sends each call whole.
-    private isolated function mapToolCall(map<json> call, int position) returns ai:ToolCallChunk? {
-        int index = intField(call, "index") ?: position;
+    // `tool_calls[].index` already numbers the tool calls from 0. For a model that leaves it
+    // out, a fragment with a new id, or a name and no id, starts the next call; any other
+    // fragment continues the latest call. That holds whether the calls arrive together or in
+    // separate chunks, and when a model repeats the id on later fragments.
+    private isolated function mapToolCall(map<json> call) returns ai:ToolCallChunk? {
         map<json> fn = mapField(call, "function") ?: {};
+        int index;
+        int? given = intField(call, "index");
+        if given is int {
+            index = given;
+        } else {
+            string? callId = strField(call, "id");
+            boolean startsACall = callId is string ? callId != self.lastUnindexedId
+                : strField(fn, "name") is string;
+            if startsACall || self.nextUnindexed == 0 {
+                self.lastUnindexed = self.nextUnindexed;
+                self.nextUnindexed += 1;
+                self.lastUnindexedId = callId;
+            }
+            index = self.lastUnindexed;
+        }
         string key = index.toString();
         boolean first = !self.announced.hasKey(key);
         string? id = first ? strField(call, "id") : ();

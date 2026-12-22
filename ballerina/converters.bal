@@ -114,7 +114,7 @@ final readonly & ModelConverter INVOKE_DEEPSEEK_CONVERTER = {
     encode: encodeDeepSeekInvoke,
     decode: decodeDeepSeekInvoke,
     toolChoice: NO_TOOL_CHOICE,
-    streamDialect: TEXT_COMPLETION_STREAM,
+    streamDialect: REASONING_TEXT_COMPLETION_STREAM,
     dialect: "DeepSeek text completion (InvokeModel)",
     supports: {stopSequences: true, thinking: false, effort: false, reasoningEffort: false}
 };

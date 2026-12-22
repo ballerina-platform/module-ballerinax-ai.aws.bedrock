@@ -251,3 +251,67 @@ function testACloseFailureIsReportedOnlyWhenTheCallerCloses() {
     ReadStream read = drain(newIterator(new ScriptedEventSource(COMPLETE_TOOL_ANSWER, error("close failed"))));
     test:assertEquals(read.err, ());
 }
+
+@test:Config {}
+function testOpenAIChatDecoderSeparatesCallsWithoutAnIndexAcrossChunks() returns error? {
+    OpenAIChatStreamDecoder decoder = new;
+    json[] events = [
+        // Each call in its own chunk, the first split across two.
+        {choices: [{index: 0, delta: {tool_calls: [{id: "a", 'function: {name: "getWeather", arguments: "{\"ci"}}]}}]},
+        {choices: [{index: 0, delta: {tool_calls: [{'function: {arguments: "ty\":\"Paris\"}"}}]}}]},
+        {choices: [{index: 0, delta: {tool_calls: [{id: "b", 'function: {name: "getTime", arguments: "{}"}}]}}]},
+        // A model that repeats the id on a later fragment.
+        {choices: [{index: 0, delta: {tool_calls: [{id: "b", 'function: {arguments: ""}}]}}]}
+    ];
+    ai:ChatMessageChunk[] chunks = [];
+    foreach json event in events {
+        StreamUpdate? update = check decoder.decode("", event);
+        ai:ChatMessageChunk? chunk = update?.chunk;
+        if chunk is ai:ChatMessageChunk {
+            chunks.push(chunk);
+        }
+    }
+    test:assertEquals(toFunctionCalls(assembledToolCalls(chunks)), [
+        {name: "getWeather", arguments: {city: "Paris"}, id: "a"},
+        {name: "getTime", arguments: {}, id: "b"}
+    ]);
+}
+
+@test:Config {}
+function testResponsesDecoderSendsTheReasoningOnce() returns error? {
+    // A model that sends its full reasoning and a summary: only the full text goes out.
+    ResponsesStreamDecoder both = new;
+    string reasoning = "";
+    foreach [string, string] [event, delta] in [
+        ["response.reasoning_text.delta", "Think "], ["response.reasoning_summary_text.delta", "Summary "],
+        ["response.reasoning_text.delta", "harder"], ["response.reasoning_summary_text.delta", "again"]
+    ] {
+        StreamUpdate? update = check both.decode(event, {'type: event, delta});
+        reasoning += update?.chunk?.reasoning ?: "";
+    }
+    test:assertEquals(reasoning, "Think harder");
+    // A model that sends only a summary still shows it.
+    ResponsesStreamDecoder summaryOnly = new;
+    StreamUpdate? update = check summaryOnly.decode("response.reasoning_summary_text.delta",
+        {'type: "response.reasoning_summary_text.delta", delta: "Summary"});
+    test:assertEquals(update?.chunk?.reasoning, "Summary");
+}
+
+@test:Config {}
+function testReasoningThatNeverClosesStaysReasoning() returns error? {
+    TextCompletionStreamDecoder decoder = new (opensWithReasoning = true);
+    StreamUpdate? first = check decoder.decode("chunk", {choices: [{text: "Still thinking </th", stop_reason: ()}]});
+    // `</th` could start the closing tag, so it is held back.
+    test:assertEquals(first?.chunk?.reasoning, "Still thinking ");
+    StreamUpdate? last = check decoder.decode("chunk", {choices: [{text: "", stop_reason: "length"}]});
+    test:assertEquals(last?.chunk?.reasoning, "</th");
+    test:assertEquals(last?.chunk?.content, ());
+    test:assertEquals(last?.chunk?.finishReason, ai:LENGTH);
+}
+
+@test:Config {}
+function testMistralTextKeepsItsLeadingSpace() returns error? {
+    TextCompletionStreamDecoder decoder = new;
+    StreamUpdate? update = check decoder.decode("chunk", {outputs: [{text: " Hello", stop_reason: ()}]});
+    test:assertEquals(update?.chunk, {role: ai:ASSISTANT, content: " Hello"});
+}
